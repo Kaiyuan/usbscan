@@ -3061,14 +3061,33 @@ fn install_startup_panic_hook() {
     }));
 }
 
+/// ARM64 Linux 默认使用软件渲染器。
+///
+/// 飞腾 D2000 / 鲲鹏等国产 ARM64 桌面常配景嘉微 JM7201 等显卡，
+/// OpenGL 驱动只提供很旧的版本；Slint `FemtoVG` 创建上下文会失败，
+/// 表现为双击后没有任何窗口。软件渲染器不依赖 GPU，可稳定启动。
+/// 需要硬件加速时可显式设置 `SLINT_BACKEND=gl`（或 `femtovg`）。
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn configure_default_renderer() {
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        std::env::set_var("SLINT_BACKEND", "software");
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+fn configure_default_renderer() {}
+
 /// 首次启动失败时，用 Slint 软件渲染器再试一次。
 ///
-/// 部分国产集显/显卡驱动的 OpenGL 实现不完整，FemtoVG 无法创建
-/// 上下文；软件渲染器只用 GDI，可以正常显示界面。
-#[cfg(windows)]
+/// 部分国产显卡（尤其 ARM64 平台的景嘉微）OpenGL 实现不完整，
+/// `FemtoVG` 无法创建上下文；软件渲染器不依赖 GPU，可以正常显示界面。
 fn restart_with_software_renderer() -> bool {
     const RETRY_ENV: &str = "USBSCAN_SOFTWARE_RENDERING";
     if std::env::var_os(RETRY_ENV).is_some() {
+        return false;
+    }
+    // 已经在用软件渲染器还失败，说明问题不在渲染器，重试没有意义。
+    if std::env::var("SLINT_BACKEND").is_ok_and(|value| value == "software") {
         return false;
     }
     let Ok(executable) = std::env::current_exe() else {
@@ -3091,6 +3110,7 @@ fn restart_with_software_renderer() -> bool {
 }
 
 fn main() {
+    configure_default_renderer();
     reset_startup_log();
     install_startup_panic_hook();
     startup_log("启动");
@@ -3099,26 +3119,20 @@ fn main() {
         startup_log(&format!("启动失败：{err}"));
 
         // OpenGL 初始化失败时换软件渲染器重试一次。
-        #[cfg(windows)]
-        {
-            if restart_with_software_renderer() {
-                return;
-            }
+        if restart_with_software_renderer() {
+            return;
         }
 
         let log = startup_log_path();
         startup_log(&format!("日志位置：{}", log.display()));
         eprintln!("usbscan 启动失败：{err}");
-        #[cfg(windows)]
-        {
-            usbscan_win::window::show_error_dialog(
-                "UsbScan 启动失败",
-                &format!(
-                    "UsbScan 无法启动：\n{err}\n\n详细信息已写入：\n{}\n\n请将该文件发送给开发者。",
-                    log.display()
-                ),
-            );
-        }
+        usbscan_win::window::show_error_dialog(
+            "UsbScan 启动失败",
+            &format!(
+                "UsbScan 无法启动：\n{err}\n\n详细信息已写入：\n{}\n\n请将该文件发送给开发者。",
+                log.display()
+            ),
+        );
         std::process::exit(1);
     }
     startup_log("正常退出");

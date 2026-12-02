@@ -203,8 +203,34 @@ mod unix_impl {
 
     pub fn set_window_icon() {}
 
-    pub fn show_error_dialog(_title: &str, text: &str) {
-        eprintln!("{text}");
+    pub fn show_error_dialog(title: &str, text: &str) {
+        use std::process::Command;
+
+        // UOS/DDE 一般带 zenity；KDE 用 kdialog；最后退回 xmessage。
+        // 这些命令不存在时 spawn 会直接失败，不会阻塞启动流程。
+        if Command::new("zenity")
+            .args(["--error", "--no-wrap", "--title", title, "--text", text])
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+        if Command::new("kdialog")
+            .args(["--title", title, "--error", text])
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+        let message = format!("{title}\n\n{text}");
+        if Command::new("xmessage")
+            .args(["-center", &message])
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+        eprintln!("{title}: {text}");
     }
 
     pub fn is_minimized(_hwnd: HWND) -> bool {

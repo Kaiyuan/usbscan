@@ -65,6 +65,7 @@ Slint 界面在 Windows、macOS 与 Linux（UOS / Deepin / Debian 系）上共�
 | 系统主题 | 注册表 `AppsUseLightTheme` | `gsettings`（GNOME / UOS） | `NSApp.effectiveAppearance` |
 | 在文件管理器中定位 | Explorer `/select` | `dde-file-manager` / `nautilus` / `dolphin` | Finder `open -R` |
 | 窗口位置与大小记忆 | Win32 客户区尺寸 | Slint 窗口尺寸 | Slint 窗口尺寸 |
+| 界面渲染 | OpenGL（FemtoVG），失败自动换软件渲染 | x86_64 用 OpenGL；ARM64（飞腾/鲲鹏）默认软件渲染 | OpenGL（FemtoVG），失败自动换软件渲染 |
 | 界面字体 | Segoe UI Variable Text | 系统默认字体 | 系统默认字体 |
 
 Linux / macOS 的录像需要先安装 `ffmpeg`（`sudo apt install ffmpeg` 或 `brew install ffmpeg`）；未安装时点击录像会在状态栏给出安装提示。
@@ -72,6 +73,8 @@ Linux / macOS 的录像需要先安装 `ffmpeg`（`sudo apt install ffmpeg` 或 
 Windows 版按 x86-64 基线指令集编译并静态链接 CRT，不依赖 VC++ 运行库，可在兆芯开先 KX-6000/6900、海光等国产 x86 平台上直接启动。
 
 若个别显卡驱动的 OpenGL 实现异常导致界面无法显示，程序会自动改用 Slint 软件渲染重试一次；也可手动设置环境变量 `SLINT_BACKEND=software` 启动。启动失败时请查看 `%LOCALAPPDATA%\usbscan\startup.log`。
+
+Linux ARM64（飞腾 D2000 / 鲲鹏等）默认使用软件渲染器，避免国产显卡 OpenGL 驱动不完整导致无法启动；需要硬件加速时可显式设置 `SLINT_BACKEND=gl`。启动失败时请查看 `~/.local/share/usbscan/startup.log`。
 
 ## 文档
 

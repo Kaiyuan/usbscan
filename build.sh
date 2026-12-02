@@ -330,8 +330,18 @@ DEB_SOURCE
         fi
         if [[ -z "$SHLIBS_DEPENDS" ]]; then
             # 离线安装时 dpkg -i 不会补齐依赖，这里给出覆盖 UOS 20 / Debian 10-12 的完整回退列表。
-            SHLIBS_DEPENDS="libc6, libgcc1 | libgcc-s1, libssl1.1 | libssl3 | libssl3t64, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libexpat1, zlib1g, libpng16-16, libbz2-1.0, libbrotli1, libzstd1"
+            # 0.1.9 起 Linux 使用 rustls，不再链接 libssl，因此这里不声明 OpenSSL。
+            SHLIBS_DEPENDS="libc6, libgcc1 | libgcc-s1, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libexpat1, zlib1g, libpng16-16, libbz2-1.0, libbrotli1, libzstd1"
         fi
+
+        # Slint/winit 通过 dlopen 加载 X11 与 xkbcommon，dpkg-shlibdeps 看不到；
+        # 精简系统如果没装这两个库，窗口创建会失败（表现为双击无反应）。
+        for extra in libx11-6 libxkbcommon0; do
+            case ", $SHLIBS_DEPENDS," in
+                *", $extra,"*) ;;
+                *) SHLIBS_DEPENDS="${SHLIBS_DEPENDS:+$SHLIBS_DEPENDS, }$extra" ;;
+            esac
+        done
 
         cat <<DEB_CONTROL > "$DEB_BUILD_DIR/DEBIAN/control"
 Package: usbscan

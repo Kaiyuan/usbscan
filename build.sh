@@ -330,7 +330,7 @@ DEB_SOURCE
         fi
         if [[ -z "$SHLIBS_DEPENDS" ]]; then
             # 离线安装时 dpkg -i 不会补齐依赖，这里给出覆盖 UOS 20 / Debian 10-12 的完整回退列表。
-            # 0.1.9 起 Linux 使用 rustls，不再链接 libssl，因此这里不声明 OpenSSL。
+            # 0.1.10 起 Linux 使用 rustls，不再链接 libssl，因此这里不声明 OpenSSL。
             SHLIBS_DEPENDS="libc6, libgcc1 | libgcc-s1, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libexpat1, zlib1g, libpng16-16, libbz2-1.0, libbrotli1, libzstd1"
         fi
 

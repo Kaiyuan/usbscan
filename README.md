@@ -162,7 +162,7 @@ cargo fmt --all -- --check
 - **推荐**：`xdg-desktop-portal`、`poppler-utils`、`ffmpeg`
 - **OCR 可选**：`tesseract-ocr`、`tesseract-ocr-chi-sim`、`tesseract-ocr-eng`
 
-> 0.1.9 起 Linux 端使用 rustls 且内置根证书，不再依赖 `libssl1.1` / `libssl3`；
+> 0.1.10 起 Linux 端使用 rustls 且内置根证书，不再依赖 `libssl1.1` / `libssl3`；
 > 升级离线包时可从依赖清单中去掉 OpenSSL。
 
 在同版本、可联网的 UOS 机器上下载依赖：
@@ -197,7 +197,7 @@ ldd /usr/bin/usbscan | grep "not found"
 
 ## 发布与多平台支持
 
-在 GitHub 创建并发布 Release（tag 与 `Cargo.toml` 的工作区版本一致，例如 `v0.1.9`）后，`.github/workflows/release.yml` 会自动构建多平台、多架构产物并上传：
+在 GitHub 创建并发布 Release（tag 与 `Cargo.toml` 的工作区版本一致，例如 `v0.1.10`）后，`.github/workflows/release.yml` 会自动构建多平台、多架构产物并上传：
 
 | 平台 | 架构 | 发布产物格式 | 说明 |
 |---|---|---|---|

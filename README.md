@@ -122,7 +122,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - **UOS / Debian Linux**：Rust stable ≥ 1.88；安装系统开发库与依赖包：
   ```bash
   sudo apt update
-  sudo apt install -y build-essential pkg-config libclang-dev libasound2-dev libssl-dev \
+  sudo apt install -y build-essential pkg-config libclang-dev libasound2-dev \
       libfontconfig1-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
       libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
       libv4l-dev libudev-dev
@@ -158,17 +158,21 @@ cargo fmt --all -- --check
 
 `.deb` 只安装主程序，`dpkg -i` 不会联网补齐依赖。标准 UOS 20 桌面通常已包含运行库；精简系统或完全离线时，请提前准备：
 
-- **必需**（一般已预装）：`libc6`、`libgcc1`、`libssl1.1`、`libfontconfig1`、`libfreetype6`、`libasound2`、`libexpat1`、`zlib1g`、`libpng16-16`、`libbz2-1.0`、`libbrotli1`、`libzstd1`
-- **推荐**：`libgl1`、`libegl1`、`libxkbcommon0`、`xdg-desktop-portal`、`poppler-utils`
+- **必需**（一般已预装）：`libc6`、`libgcc1`、`libfontconfig1`、`libfreetype6`、`libasound2`、`libexpat1`、`zlib1g`、`libpng16-16`、`libbz2-1.0`、`libbrotli1`、`libzstd1`、`libx11-6`、`libxkbcommon0`、`libgl1`、`libegl1`
+- **推荐**：`xdg-desktop-portal`、`poppler-utils`、`ffmpeg`
 - **OCR 可选**：`tesseract-ocr`、`tesseract-ocr-chi-sim`、`tesseract-ocr-eng`
+
+> 0.1.9 起 Linux 端使用 rustls 且内置根证书，不再依赖 `libssl1.1` / `libssl3`；
+> 升级离线包时可从依赖清单中去掉 OpenSSL。
 
 在同版本、可联网的 UOS 机器上下载依赖：
 
 ```bash
 sudo apt-get install --download-only --reinstall \
-  libssl1.1 libfontconfig1 libfreetype6 libasound2 libexpat1 zlib1g \
+  libfontconfig1 libfreetype6 libasound2 libexpat1 zlib1g \
   libpng16-16 libbz2-1.0 libbrotli1 libzstd1 \
-  libgl1 libegl1 libxkbcommon0 xdg-desktop-portal poppler-utils \
+  libx11-6 libxkbcommon0 libgl1 libegl1 \
+  xdg-desktop-portal poppler-utils ffmpeg \
   tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
 ```
 
@@ -201,7 +205,7 @@ ldd /usr/bin/usbscan | grep "not found"
 | **macOS** | Apple Silicon (arm64) | `.tar.gz` (`usbscan.app`) | 适配 M1 / M2 / M3 / M4 芯片的 Mac |
 | **macOS** | Intel (x64) | `.tar.gz` (`usbscan.app`) | 适配 Intel 芯片的老款 Mac |
 | **macOS** | Universal (双架构) | `.tar.gz` (`usbscan.app`) | 通过 `lipo` 打包的通用二进制包，即插即用 |
-| **UOS V20** | AMD64 / ARM64 | `.deb` 安装包 & `.tar.gz` 绿色包 | 在 Debian 10 环境构建（glibc 2.28 / OpenSSL 1.1.1），适配 UOS 20、Deepin 20 |
+| **UOS V20** | AMD64 / ARM64 | `.deb` 安装包 & `.tar.gz` 绿色包 | 在 Debian 10 环境构建（glibc 2.28，rustls 内置根证书），适配 UOS 20、Deepin 20；x86_64 固定基线 CPU，兼容海光 / 兆芯 |
 | **Linux** | AMD64 (x64) | `.deb` 安装包 & `.tar.gz` 绿色包 | Debian 12+ / Ubuntu 22.04+ / Deepin 23+ |
 | **Linux** | ARM64 (aarch64) | `.deb` 安装包 & `.tar.gz` 绿色包 | 飞腾、鲲鹏、麒麟等国产 ARM64 处理器设备（glibc 2.35+） |
 | **全平台** | - | `SHA256SUMS.txt` | 所有发布产物的 SHA-256 校验和 |

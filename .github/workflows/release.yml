@@ -142,7 +142,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential pkg-config cmake nasm libclang-dev \
-            libasound2-dev libssl-dev libfontconfig1-dev libxkbcommon-dev \
+            libasound2-dev libfontconfig1-dev libxkbcommon-dev \
             libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libx11-dev \
             libxcursor-dev libxrandr-dev libxi-dev libv4l-dev libudev-dev
 
@@ -212,10 +212,20 @@ jobs:
               apt-get -o Acquire::Check-Valid-Until=false update
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 ca-certificates build-essential pkg-config cmake nasm tar gzip libclang-dev \
-                libasound2-dev libssl-dev libfontconfig1-dev libxkbcommon-dev \
+                libasound2-dev libfontconfig1-dev libxkbcommon-dev \
                 libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libx11-dev \
                 libxcursor-dev libxrandr-dev libxi-dev libv4l-dev libudev-dev
               bash ./build.sh
+              # UOS 20 基于 glibc 2.28；在 Debian 10 容器内编译后再次确认产物没有
+              # 引用更新的 GLIBC 符号，避免在 UOS 20 上因版本不足无法启动。
+              max_glibc="$(objdump -T target/release/usbscan \
+                | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -V | tail -n1)"
+              echo "Maximum required GLIBC: ${max_glibc:-unknown}"
+              if [ -n "$max_glibc" ] \
+                && [ "$(printf '%s\n' 2.28 "$max_glibc" | sort -V | tail -n1)" != "2.28" ]; then
+                echo "error: binary requires GLIBC $max_glibc, newer than UOS 20 / Debian 10 (2.28)" >&2
+                exit 1
+              fi
               mv "dist/usbscan-${VERSION}-linux-${HOST_ARCH}.tar.gz" "dist/usbscan-${VERSION}-uos-${HOST_ARCH}.tar.gz"
               mv "dist/usbscan_${VERSION}_${DEB_ARCH}.deb" "dist/usbscan_${VERSION}_uos_${DEB_ARCH}.deb"
             '

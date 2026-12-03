@@ -334,9 +334,11 @@ DEB_SOURCE
             SHLIBS_DEPENDS="libc6, libgcc1 | libgcc-s1, libfontconfig1, libfreetype6, libasound2 | libasound2t64, libexpat1, zlib1g, libpng16-16, libbz2-1.0, libbrotli1, libzstd1"
         fi
 
-        # Slint/winit 通过 dlopen 加载 X11 与 xkbcommon，dpkg-shlibdeps 看不到；
-        # 精简系统如果没装这两个库，窗口创建会失败（表现为双击无反应）。
-        for extra in libx11-6 libxkbcommon0; do
+        # Slint/winit 通过 dlopen 加载 X11、xkbcommon 和 OpenGL/EGL，dpkg-shlibdeps
+        # 看不到；精简系统或国产整机如果没装这些库，窗口创建会失败（表现为双击
+        # 无反应）或界面空白。GL/EGL 在 x86 上走硬件/软件 OpenGL，ARM 上走
+        # Slint 软件渲染，但初始化仍需要一个可用的 EGL/GL 运行时。
+        for extra in libx11-6 libxkbcommon0 libgl1 libegl1; do
             case ", $SHLIBS_DEPENDS," in
                 *", $extra,"*) ;;
                 *) SHLIBS_DEPENDS="${SHLIBS_DEPENDS:+$SHLIBS_DEPENDS, }$extra" ;;
@@ -354,7 +356,7 @@ Description: Lightweight USB Document Scanner
  A modern, offline document scanning and OCR tool for USB cameras and doc scanners.
  Compatible with Deepin / UnionTech OS (UOS) and Debian-based Linux.
 Depends: $SHLIBS_DEPENDS
-Recommends: libgl1, libegl1, libxkbcommon0, xdg-desktop-portal, poppler-utils, ffmpeg
+Recommends: xdg-desktop-portal, poppler-utils, ffmpeg
 Suggests: tesseract-ocr, tesseract-ocr-chi-sim, tesseract-ocr-eng
 DEB_CONTROL
 

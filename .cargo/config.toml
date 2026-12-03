@@ -8,3 +8,17 @@
 #   保证在只支持 x86-64-v2 的兆芯开先 KX-6000/6900 上也能启动。
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=x86-64"]
+
+# Linux / UOS 发布同样固定到基线 CPU。
+#
+# * x86_64 基线不包含 AVX / AVX2。海光 Hygon、兆芯 Zhaoxin 等国产
+#   x86_64 处理器常见只支持 x86-64-v2，用 native 编译会在这些机器上
+#   触发非法指令。
+# * aarch64 的 generic 基线对应 ARMv8.0-A，覆盖飞腾 Phytium、鲲鹏
+#   Kunpeng 等国产 ARM 服务器与桌面 CPU；不要使用 target-cpu=native，
+#   否则在较新的构建机上可能带入 ARMv8.2+ 指令。
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=generic"]

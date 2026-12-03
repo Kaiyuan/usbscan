@@ -339,7 +339,172 @@ pub fn detect_document_corners(width: u32, height: u32, bgra: &[u8]) -> Option<[
             }
         }
     }
+    // 高拍仪最常见的画面：四边是黑/深色边框，中间是一张亮纸。
+    // 投影法直接找出中间的轴对齐矩形，比连通域对黑边上的反光和杂物更稳。
+    if let Some((score, corners)) = border_rectangle(&grid, &border, diff_threshold, otsu.as_ref())
+    {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, corners));
+        }
+    }
     best.map(|(_, corners)| corners)
+}
+
+/// 检测“深色/均匀边框包围亮色矩形内容”的画面，返回轴对齐矩形四角。
+///
+/// 这是为高拍仪正上方拍摄设计的：背景是黑色稿台，纸张在中央，四边和
+/// 中间内容差异明显。用行/列投影而不是连通域，可以避开黑边反光、线缆
+/// 和边角杂物。旋转页面仍由四边形检测处理，本函数只接受填充率足够高
+/// 的矩形。
+fn border_rectangle(
+    grid: &Grid<'_>,
+    border: &BorderStats,
+    diff_threshold: i32,
+    otsu: Option<&Otsu>,
+) -> Option<(f64, [(f64, f64); 4])> {
+    let width = grid.width_small;
+    let height = grid.height_small;
+    if border.noise > 30 {
+        return None;
+    }
+    let background_luminance = luminance(border.background) as i32;
+    // 只处理深色边框；浅色桌面交给现有的亮纸张/颜色差异流程。
+    if background_luminance > 150 {
+        return None;
+    }
+    let paper_threshold = otsu
+        .map_or(180, |otsu| i32::from(otsu.threshold))
+        .max(background_luminance + 40)
+        .clamp(80, 240);
+
+    let margin_x = (width / 100).max(1);
+    let margin_y = (height / 100).max(1);
+    let mut mask = vec![false; width * height];
+    let mut content = 0usize;
+    let mut border_content = 0usize;
+    let mut border_total = 0usize;
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            let color = grid.color_at(x, y);
+            let is_content = i32::from(grid.gray[index]) >= paper_threshold
+                || color_distance(&color, &border.background) > diff_threshold;
+            if is_content {
+                mask[index] = true;
+                content += 1;
+            }
+            let on_border =
+                x < margin_x || y < margin_y || x + margin_x >= width || y + margin_y >= height;
+            if on_border {
+                border_total += 1;
+                if is_content {
+                    border_content += 1;
+                }
+            }
+        }
+    }
+    let total = width * height;
+    if content * 1000 < total * 80 || content * 1000 > total * 995 {
+        return None;
+    }
+    // 边框本身必须主要是背景色，否则不是“黑边包围内容”。
+    if border_total == 0 || border_content * 100 > border_total * 20 {
+        return None;
+    }
+
+    let mut rows = vec![0usize; height];
+    let mut columns = vec![0usize; width];
+    for y in 0..height {
+        for x in 0..width {
+            if mask[y * width + x] {
+                rows[y] += 1;
+                columns[x] += 1;
+            }
+        }
+    }
+    let (top, bottom) = best_dense_run_ratio(&rows, 30)?;
+    let (left, right) = best_dense_run_ratio(&columns, 30)?;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let rect_width = right - left + 1;
+    let rect_height = bottom - top + 1;
+    let rect_area = rect_width * rect_height;
+    if rect_area * 1000 < total * 60 {
+        return None;
+    }
+    let mut inside = 0usize;
+    for y in top..=bottom {
+        for x in left..=right {
+            if mask[y * width + x] {
+                inside += 1;
+            }
+        }
+    }
+    // 用四角的小块判断内容是否真的轴对齐：旋转页面在包围盒四角是背景，
+    // 而文字密集的页面只是在内部有深色笔画，四角仍然是纸面。只看整体
+    // 填充率会把文字多的真实文档误判为“不是矩形”。
+    let corner_w = (rect_width / 50).max(2);
+    let corner_h = (rect_height / 50).max(2);
+    let corner_regions = [
+        (left, top),
+        (right + 1 - corner_w, top),
+        (right + 1 - corner_w, bottom + 1 - corner_h),
+        (left, bottom + 1 - corner_h),
+    ];
+    let mut corner_hits = 0usize;
+    for (corner_x, corner_y) in corner_regions {
+        let mut hits = 0usize;
+        for y in corner_y..(corner_y + corner_h).min(height) {
+            for x in corner_x..(corner_x + corner_w).min(width) {
+                if mask[y * width + x] {
+                    hits += 1;
+                }
+            }
+        }
+        if hits * 2 >= corner_w * corner_h {
+            corner_hits += 1;
+        }
+    }
+    if corner_hits < 3 {
+        return None;
+    }
+    let fill = inside as f64 / rect_area as f64;
+    let outside = total - rect_area;
+    let outside_bg = 1.0 - (content - inside) as f64 / outside.max(1) as f64;
+    if outside_bg < 0.72 {
+        return None;
+    }
+
+    // 与 component_score 同量纲，便于和连通域候选直接比较。
+    let aspect = rect_width.min(rect_height) as f64 / rect_width.max(rect_height) as f64;
+    let shape_score = 0.5 + aspect * 0.5;
+    let center_x = (left + right) as f64 / 2.0;
+    let center_y = (top + bottom) as f64 / 2.0;
+    let dx = (center_x - width as f64 / 2.0) / (width as f64 / 2.0).max(1.0);
+    let dy = (center_y - height as f64 / 2.0) / (height as f64 / 2.0).max(1.0);
+    let center_score = (1.4 - dx.hypot(dy).min(1.5) * 0.5).max(0.4);
+    // 四角已确认是纸面，文字多导致的低填充率只做轻微惩罚。
+    let density = 0.55 + 0.45 * fill;
+    let score = rect_area as f64 * density * shape_score * center_score * (0.5 + 0.5 * outside_bg);
+
+    let step = grid.step as f64;
+    let left = left as f64 * step;
+    let right = right as f64 * step;
+    let top = top as f64 * step;
+    let bottom = bottom as f64 * step;
+    let max_x = grid.width as f64 - 1.0;
+    let max_y = grid.height as f64 - 1.0;
+    let corners = [
+        (left.clamp(0.0, max_x), top.clamp(0.0, max_y)),
+        (right.clamp(0.0, max_x), top.clamp(0.0, max_y)),
+        (right.clamp(0.0, max_x), bottom.clamp(0.0, max_y)),
+        (left.clamp(0.0, max_x), bottom.clamp(0.0, max_y)),
+    ];
+    Some((score, corners))
 }
 
 fn best_from_mask(
@@ -521,11 +686,16 @@ fn refine_component_box(
 
 /// 找出填充量最大的连续区间；低于峰值 50% 的位置视为低谷。
 fn best_dense_run(counts: &[usize]) -> Option<(usize, usize)> {
+    best_dense_run_ratio(counts, 50)
+}
+
+/// 找出填充量最大的连续区间；低于峰值 `percent`% 的位置视为低谷。
+fn best_dense_run_ratio(counts: &[usize], percent: usize) -> Option<(usize, usize)> {
     let peak = *counts.iter().max()?;
     if peak == 0 {
         return None;
     }
-    let threshold = (peak * 50 / 100).max(2);
+    let threshold = (peak * percent / 100).max(2);
     let mut best: Option<(usize, usize, usize)> = None; // (sum, start, end)
     let mut start = None;
     for (index, &count) in counts.iter().enumerate() {
@@ -1587,6 +1757,90 @@ mod tests {
         let expected = [(0.0, 0.0), (639.0, 0.0), (639.0, 439.0), (0.0, 439.0)];
         let error = corner_error(&corners, &expected);
         assert!(error <= 8.0, "corners={corners:?} error={error}");
+    }
+
+    #[test]
+    fn detects_page_surrounded_by_black_borders() {
+        let width = 800usize;
+        let height = 600usize;
+        let mut data = canvas(width, height, [8, 8, 8, 255]);
+        fill_rect(&mut data, width, 60, 40, 740, 560, [248, 248, 246, 255]);
+        // 页面内的文字行，模拟真实文档。
+        for y in 120..480 {
+            if (y / 18) % 2 == 0 {
+                fill_rect(&mut data, width, 140, y, 660, y + 8, [40, 40, 40, 255]);
+            }
+        }
+        let corners = detect_document_corners(width as u32, height as u32, &data).expect("detect");
+        let expected = [(60.0, 40.0), (739.0, 40.0), (739.0, 559.0), (60.0, 559.0)];
+        let error = corner_error(&corners, &expected);
+        assert!(error <= 8.0, "corners={corners:?} error={error}");
+    }
+
+    #[test]
+    fn detects_page_with_black_borders_and_bright_clutter() {
+        let width = 800usize;
+        let height = 600usize;
+        let mut data = canvas(width, height, [10, 10, 10, 255]);
+        fill_rect(&mut data, width, 110, 70, 690, 530, [242, 242, 240, 255]);
+        // 黑边里的反光亮块和一条线缆，不能把裁剪框拉过去。
+        fill_rect(&mut data, width, 720, 20, 790, 90, [230, 230, 230, 255]);
+        fill_rect(&mut data, width, 0, 300, 90, 306, [180, 180, 180, 255]);
+        let corners = detect_document_corners(width as u32, height as u32, &data).expect("detect");
+        let expected = [(110.0, 70.0), (689.0, 70.0), (689.0, 529.0), (110.0, 529.0)];
+        let error = corner_error(&corners, &expected);
+        assert!(error <= 10.0, "corners={corners:?} error={error}");
+    }
+
+    #[test]
+    fn detects_rotated_page_inside_black_borders() {
+        let width = 800usize;
+        let height = 600usize;
+        let mut data = canvas(width, height, [6, 6, 6, 255]);
+        let angle = 3.0f64.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let (cx, cy) = (400.0f64, 300.0f64);
+        let (half_width, half_height) = (300.0f64, 220.0f64);
+        let local = [
+            (-half_width, -half_height),
+            (half_width, -half_height),
+            (half_width, half_height),
+            (-half_width, half_height),
+        ];
+        let expected = local.map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos));
+        fill_polygon(&mut data, width, &expected);
+        let corners = detect_document_corners(width as u32, height as u32, &data).expect("detect");
+        // 必须返回旋转后的四边形；如果退化成轴对齐包围盒，误差会超过 20px。
+        let error = corner_error(&corners, &expected);
+        assert!(
+            error <= 10.0,
+            "rotated page must stay a quad, corners={corners:?} error={error}"
+        );
+    }
+
+    #[test]
+    fn detects_text_dense_page_inside_black_borders() {
+        let width = 800usize;
+        let height = 600usize;
+        let mut data = canvas(width, height, [6, 6, 6, 255]);
+        fill_rect(&mut data, width, 70, 50, 730, 550, [248, 248, 246, 255]);
+        // 50% 面积都是深色文字行：整体填充率只有 ~0.5，但四角仍是纸面，
+        // 矩形检测不能因此放弃。
+        for y in (90..510).step_by(16) {
+            fill_rect(&mut data, width, 110, y, 690, y + 8, [30, 30, 30, 255]);
+        }
+        let corners = detect_document_corners(width as u32, height as u32, &data).expect("detect");
+        let expected = [(70.0, 50.0), (729.0, 50.0), (729.0, 549.0), (70.0, 549.0)];
+        let error = corner_error(&corners, &expected);
+        assert!(error <= 8.0, "corners={corners:?} error={error}");
+    }
+
+    #[test]
+    fn ignores_frame_that_is_all_black() {
+        let width = 320usize;
+        let height = 240usize;
+        let data = canvas(width, height, [5, 5, 5, 255]);
+        assert!(detect_document_corners(width as u32, height as u32, &data).is_none());
     }
 
     #[test]

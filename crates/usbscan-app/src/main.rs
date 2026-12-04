@@ -942,6 +942,189 @@ fn point_in_polygon(points: &[(f32, f32); 4], x: f32, y: f32) -> bool {
     inside
 }
 
+/// 后台拍照任务：只包含 `Send` 数据，处理过程不访问 UI 或会话状态。
+struct CaptureJob {
+    frame: Arc<capture::Frame>,
+    manual_crop: bool,
+    crop_free: bool,
+    crop: CropRect,
+    quad: CropQuad,
+    options: imaging::EnhanceOptions,
+    rotation: u32,
+    output_format: Option<(u32, u32)>,
+    jpeg_quality: u8,
+    seq: u64,
+    captured_at: u64,
+    device: Option<String>,
+    output_root: PathBuf,
+    rule: naming::NamingRule,
+}
+
+/// 后台拍照任务的结果；由 UI 线程在 `poll` 中取回并写入会话。
+struct CaptureResult {
+    seq: u64,
+    captured_at: u64,
+    device: Option<String>,
+    path: Option<PathBuf>,
+    relative: Option<PathBuf>,
+    width: u32,
+    height: u32,
+    /// 预先缩小的缩略图，避免 UI 线程再解码整张 JPEG。
+    thumbnail: Option<(u32, u32, Vec<u8>)>,
+    error: Option<String>,
+}
+
+/// 在后台线程执行拍照：裁剪、增强、缩放、编码和落盘。
+fn run_capture_job(job: &CaptureJob) -> CaptureResult {
+    let mut result = CaptureResult {
+        seq: job.seq,
+        captured_at: job.captured_at,
+        device: job.device.clone(),
+        path: None,
+        relative: None,
+        width: 0,
+        height: 0,
+        thumbnail: None,
+        error: None,
+    };
+
+    let cropped = if job.manual_crop {
+        if job.crop_free {
+            Some(crop_frame_quad(&job.frame, job.quad))
+        } else {
+            Some(crop_frame(&job.frame, job.crop))
+        }
+    } else {
+        None
+    };
+    let source: &capture::Frame = cropped.as_ref().map_or(job.frame.as_ref(), |frame| frame);
+    let enhanced = scale_to_output(
+        enhance_frame(source, job.options),
+        job.output_format,
+        job.rotation,
+    );
+    let path = capture_image_path(
+        &job.output_root,
+        &job.rule,
+        job.seq,
+        job.device.as_deref(),
+        enhanced.width,
+        enhanced.height,
+    );
+    if let Some(parent) = path.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            result.error = Some(format!("{}：{err}", parent.display()));
+            return result;
+        }
+    }
+    if let Err(err) = write_jpeg_atomic(
+        &path,
+        enhanced.width,
+        enhanced.height,
+        &enhanced.bgra,
+        job.jpeg_quality,
+    ) {
+        let _ = fs::remove_file(&path);
+        result.error = Some(format!("{}：{err}", path.display()));
+        return result;
+    }
+    result.relative = Some(
+        path.strip_prefix(&job.output_root)
+            .unwrap_or(&path)
+            .to_path_buf(),
+    );
+    result.path = Some(path);
+    result.width = enhanced.width;
+    result.height = enhanced.height;
+    result.thumbnail =
+        imaging::thumbnail_bgra(enhanced.width, enhanced.height, &enhanced.bgra, 144, 108).ok();
+    result
+}
+
+fn enhance_frame(
+    frame: &capture::Frame,
+    options: imaging::EnhanceOptions,
+) -> imaging::EnhancedImage {
+    if options.is_active() {
+        // 直接在真正要保存的帧上检测，精度高于预览用的缩略图角点。
+        // 只有增强失败时才复制原图，避免每次拍照都多拷一份整帧。
+        if let Ok(image) = imaging::enhance(frame.width, frame.height, &frame.data, options) {
+            return image;
+        }
+    }
+    imaging::EnhancedImage {
+        width: frame.width,
+        height: frame.height,
+        bgra: frame.data.clone(),
+    }
+}
+
+/// 把处理后的图像缩放到界面选择的分辨率（自动模式下保持原生尺寸）。
+///
+/// 旋转 90°/270° 时输出尺寸也随之交换，避免把竖拍页面压回横向。
+fn scale_to_output(
+    image: imaging::EnhancedImage,
+    output_format: Option<(u32, u32)>,
+    rotation: u32,
+) -> imaging::EnhancedImage {
+    let Some((target_width, target_height)) = output_format else {
+        return image;
+    };
+    let (target_width, target_height) = if rotation % 180 == 90 {
+        (target_height, target_width)
+    } else {
+        (target_width, target_height)
+    };
+    if image.width == 0 || image.height == 0 {
+        return image;
+    }
+    let scale = (f64::from(target_width) / f64::from(image.width))
+        .min(f64::from(target_height) / f64::from(image.height));
+    if (scale - 1.0).abs() < f64::EPSILON {
+        return image;
+    }
+    let width = (f64::from(image.width) * scale).round().max(1.0) as u32;
+    let height = (f64::from(image.height) * scale).round().max(1.0) as u32;
+    imaging::resize_bgra(image.width, image.height, &image.bgra, width, height).map_or(
+        image,
+        |(width, height, bgra)| imaging::EnhancedImage {
+            width,
+            height,
+            bgra,
+        },
+    )
+}
+
+fn capture_image_path(
+    output_root: &Path,
+    rule: &naming::NamingRule,
+    seq: u64,
+    device: Option<&str>,
+    width: u32,
+    height: u32,
+) -> PathBuf {
+    let context = naming::NamingContext {
+        now: naming::TimeStamp::now(),
+        device,
+        width: Some(width),
+        height: Some(height),
+        seq,
+        ..naming::NamingContext::default()
+    };
+    let engine = naming::NamingEngine::default();
+    let rendered = engine.render(rule, &context).map_or_else(
+        |_| {
+            output_root.join(format!(
+                "{}_{}.jpg",
+                i18n::t("file.scan"),
+                naming::TimeStamp::now().format("yyyyMMdd_HHmmss")
+            ))
+        },
+        |rendered| rendered.path(output_root, "jpg"),
+    );
+    unique_path(&rendered)
+}
+
 #[allow(clippy::struct_excessive_bools)]
 struct AppState {
     ui: slint::Weak<MainWindow>,
@@ -995,6 +1178,10 @@ struct AppState {
     tesseract_cancel: Arc<AtomicBool>,
     tesseract_installing: bool,
     timer: Option<slint::Timer>,
+    /// 后台拍照任务完成后写入的结果队列。
+    capture_results: Arc<Mutex<Vec<CaptureResult>>>,
+    /// 是否已有拍照任务在后台处理。
+    capture_busy: bool,
 }
 
 impl AppState {
@@ -1247,6 +1434,10 @@ impl AppState {
     }
 
     fn capture_feedback(&mut self) -> bool {
+        if self.capture_busy {
+            self.set_status(i18n::t("status.captureProcessing"));
+            return false;
+        }
         if self.frame().is_none() {
             self.set_status(i18n::t("status.noFrameCapture"));
             return false;
@@ -1272,136 +1463,62 @@ impl AppState {
     }
 
     fn capture_now(&mut self) {
+        if self.capture_busy {
+            self.set_status(i18n::t("status.captureProcessing"));
+            return;
+        }
         let Some(frame) = self.frame() else {
             self.set_status(i18n::t("status.noFrameCapture"));
             return;
         };
-        let ui = self.ui();
-        let frame = if self.manual_crop {
-            if self.crop_free {
-                if self.quad.is_valid() {
-                    crop_frame_quad(&frame, self.quad)
-                } else {
-                    self.set_status(i18n::t("status.cropQuadInvalid"));
-                    (*frame).clone()
-                }
-            } else {
-                crop_frame(&frame, self.crop)
-            }
-        } else {
-            (*frame).clone()
-        };
+        if self.manual_crop && self.crop_free && !self.quad.is_valid() {
+            self.set_status(i18n::t("status.cropQuadInvalid"));
+            return;
+        }
         let mut options = self.enhance_options();
         if self.manual_crop {
             // 手动裁剪已经确定边界与角度，不再叠加自动检测。
             options.auto_crop = false;
             options.perspective = false;
         }
-        let enhanced = self.scale_to_output(Self::enhance_frame(&frame, options));
-        let path = self.new_image_path(enhanced.width, enhanced.height);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                self.set_status(&i18n::t_args("status.createDirFailed", &[&err.to_string()]));
-                return;
-            }
-        }
-        if let Err(err) = write_jpeg_atomic(
-            &path,
-            enhanced.width,
-            enhanced.height,
-            &enhanced.bgra,
-            self.config.jpeg_quality.unwrap_or(92),
-        ) {
-            self.set_status(&i18n::t_args("status.saveImageFailed", &[&err]));
-            return;
-        }
-        let relative = path
-            .strip_prefix(&self.output_root)
-            .unwrap_or(&path)
-            .to_path_buf();
+        let device = self
+            .worker
+            .lock()
+            .selected_name
+            .clone()
+            .or_else(|| Some("Web Camera".to_string()));
+        // 先占用序号：后台处理期间如果用户导入/删除页面，结果回来时不会
+        // 与新的 next_seq 冲突。失败时只留下一个空号，不影响后续命名。
         let seq = self.session.next_seq;
-        let page = doc::Page {
-            seq,
-            path: relative,
-            raw: None,
-            width: enhanced.width,
-            height: enhanced.height,
-            captured_at: doc::now_unix(),
-            device: self
-                .worker
-                .lock()
-                .selected_name
-                .clone()
-                .or_else(|| Some("Web Camera".to_string())),
-        };
-        self.session.pages.push(page);
         self.session.next_seq = seq.saturating_add(1);
-        self.session.updated_at = doc::now_unix();
-        self.session.closed_cleanly = false;
-        let _ = self.store.save(&self.session);
-        // 页面列表按最新在前排列：选中第 0 行并滚回顶部，保证新拍的照片可见。
-        self.selected_row = Some(0);
-        self.rebuild_pages();
-        if let Some(ui) = ui {
-            ui.set_pages_scroll_y(0.0);
-        }
-        self.set_status(&i18n::t_args(
-            "status.savedPage",
-            &[
-                &path.file_name().unwrap_or_default().to_string_lossy(),
-                &enhanced.width.to_string(),
-                &enhanced.height.to_string(),
-            ],
-        ));
-    }
-
-    fn enhance_frame(
-        frame: &capture::Frame,
-        options: imaging::EnhanceOptions,
-    ) -> imaging::EnhancedImage {
-        let original = imaging::EnhancedImage {
-            width: frame.width,
-            height: frame.height,
-            bgra: frame.data.clone(),
+        let job = CaptureJob {
+            frame,
+            manual_crop: self.manual_crop,
+            crop_free: self.crop_free,
+            crop: self.crop,
+            quad: self.quad,
+            options,
+            rotation: self.rotation,
+            output_format: self.output_format,
+            jpeg_quality: self.config.jpeg_quality.unwrap_or(92),
+            seq,
+            captured_at: doc::now_unix(),
+            device,
+            output_root: self.output_root.clone(),
+            rule: self.rule.clone(),
         };
-        if options.is_active() {
-            // 直接在真正要保存的帧上检测，精度高于预览用的缩略图角点。
-            imaging::enhance(frame.width, frame.height, &frame.data, options).unwrap_or(original)
-        } else {
-            original
-        }
-    }
-
-    /// 把处理后的图像缩放到界面选择的分辨率（自动模式下保持原生尺寸）。
-    ///
-    /// 旋转 90°/270° 时输出尺寸也随之交换，避免把竖拍页面压回横向。
-    fn scale_to_output(&self, image: imaging::EnhancedImage) -> imaging::EnhancedImage {
-        let Some((target_width, target_height)) = self.output_format else {
-            return image;
-        };
-        let (target_width, target_height) = if self.rotation % 180 == 90 {
-            (target_height, target_width)
-        } else {
-            (target_width, target_height)
-        };
-        if image.width == 0 || image.height == 0 {
-            return image;
-        }
-        let scale = (f64::from(target_width) / f64::from(image.width))
-            .min(f64::from(target_height) / f64::from(image.height));
-        if (scale - 1.0).abs() < f64::EPSILON {
-            return image;
-        }
-        let width = (f64::from(image.width) * scale).round().max(1.0) as u32;
-        let height = (f64::from(image.height) * scale).round().max(1.0) as u32;
-        imaging::resize_bgra(image.width, image.height, &image.bgra, width, height).map_or(
-            image,
-            |(width, height, bgra)| imaging::EnhancedImage {
-                width,
-                height,
-                bgra,
-            },
-        )
+        let results = Arc::clone(&self.capture_results);
+        self.capture_busy = true;
+        self.set_status(i18n::t("status.captureProcessing"));
+        // 增强、缩放和 JPEG 编码在低配电脑上可能耗时数秒。放到后台线程，
+        // 保证预览、按钮和窗口消息始终可响应；完成后由 poll 写回会话。
+        thread::spawn(move || {
+            let result = run_capture_job(&job);
+            results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(result);
+        });
     }
 
     fn enhance_options(&self) -> imaging::EnhanceOptions {
@@ -1426,31 +1543,6 @@ impl AppState {
             white_background,
             strength: strength.round().clamp(0.0, 100.0) as u8,
         }
-    }
-
-    fn new_image_path(&self, width: u32, height: u32) -> PathBuf {
-        let seq = self.session.next_seq;
-        let device = self.worker.lock().selected_name.clone();
-        let context = naming::NamingContext {
-            now: naming::TimeStamp::now(),
-            device: device.as_deref(),
-            width: Some(width),
-            height: Some(height),
-            seq,
-            ..naming::NamingContext::default()
-        };
-        let engine = naming::NamingEngine::default();
-        let rendered = engine.render(&self.rule, &context).map_or_else(
-            |_| {
-                self.output_root.join(format!(
-                    "{}_{}.jpg",
-                    i18n::t("file.scan"),
-                    naming::TimeStamp::now().format("yyyyMMdd_HHmmss")
-                ))
-            },
-            |rendered| rendered.path(&self.output_root, "jpg"),
-        );
-        unique_path(&rendered)
     }
 
     fn new_import_path(&self) -> PathBuf {
@@ -1554,10 +1646,71 @@ impl AppState {
         }
     }
 
+    /// 把后台拍照任务的结果写回会话；由 40ms 轮询调用。
+    fn poll_capture_results(&mut self) {
+        let results = {
+            let mut queue = self
+                .capture_results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if queue.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *queue)
+        };
+        for result in results {
+            self.capture_busy = false;
+            if let Some(error) = result.error {
+                self.set_status(&i18n::t_args("status.saveImageFailed", &[&error]));
+                continue;
+            }
+            let Some(path) = result.path else {
+                self.set_status(i18n::t("status.captureFailed"));
+                continue;
+            };
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let Some(relative) = result.relative else {
+                self.set_status(i18n::t("status.captureFailed"));
+                continue;
+            };
+            // 缩略图已在后台生成，UI 线程只做一次小尺寸 BGRA→RGBA 转换。
+            if let Some((width, height, data)) = result.thumbnail {
+                self.thumb_cache
+                    .insert(result.seq, bgra_to_image(width, height, &data));
+            }
+            self.session.pages.push(doc::Page {
+                seq: result.seq,
+                path: relative,
+                raw: None,
+                width: result.width,
+                height: result.height,
+                captured_at: result.captured_at,
+                device: result.device,
+            });
+            self.session.updated_at = doc::now_unix();
+            self.session.closed_cleanly = false;
+            let _ = self.store.save(&self.session);
+            // 页面列表按最新在前排列：选中第 0 行并滚回顶部，保证新拍的照片可见。
+            self.selected_row = Some(0);
+            self.rebuild_pages();
+            if let Some(ui) = self.ui() {
+                ui.set_pages_scroll_y(0.0);
+            }
+            self.set_status(&i18n::t_args(
+                "status.savedPage",
+                &[&name, &result.width.to_string(), &result.height.to_string()],
+            ));
+        }
+    }
+
     fn poll(&mut self) {
         let Some(ui) = self.ui() else {
             return;
         };
+        self.poll_capture_results();
         let (
             sequence,
             frame,
@@ -3429,6 +3582,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         tesseract_cancel: Arc::new(AtomicBool::new(false)),
         tesseract_installing: false,
         timer: None,
+        capture_results: Arc::new(Mutex::new(Vec::new())),
+        capture_busy: false,
     }));
 
     wire_callbacks(&ui, &state);
@@ -3986,9 +4141,10 @@ fn default_output_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        crop_frame, crop_frame_quad, crop_hit_test, device_labels, quad_hit_test, CropDragMode,
-        CropQuad, CropRect, CropView,
+        crop_frame, crop_frame_quad, crop_hit_test, device_labels, imaging, naming, quad_hit_test,
+        run_capture_job, CaptureJob, CropDragMode, CropQuad, CropRect, CropView,
     };
+    use std::sync::Arc;
     use usbscan_capture as capture;
 
     fn solid_frame(width: u32, height: u32) -> capture::Frame {
@@ -4177,5 +4333,46 @@ mod tests {
             device_labels(&devices),
             vec!["USB2.0 Camera (1)", "USB2.0 Camera (2)", "HD Camera"]
         );
+    }
+
+    #[test]
+    fn background_capture_job_writes_a_jpeg_page() {
+        // 单元测试也在受限环境里跑，写到仓库 target 目录而不是系统临时目录。
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "usbscan-capture-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
+        let job = CaptureJob {
+            frame: Arc::new(solid_frame(200, 120)),
+            manual_crop: false,
+            crop_free: false,
+            crop: CropRect::default(),
+            quad: CropQuad::default(),
+            options: imaging::EnhanceOptions::default(),
+            rotation: 0,
+            output_format: None,
+            jpeg_quality: 90,
+            seq: 3,
+            captured_at: 1,
+            device: Some("test camera".to_string()),
+            output_root: root.clone(),
+            rule: naming::NamingRule::default(),
+        };
+
+        let result = run_capture_job(&job);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!((result.width, result.height), (200, 120));
+        let path = result.path.expect("saved path");
+        assert!(path.exists(), "{}", path.display());
+        let bytes = std::fs::read(&path).expect("read jpeg");
+        assert!(bytes.starts_with(&[0xFF, 0xD8]), "JPEG SOI");
+        assert!(bytes.ends_with(&[0xFF, 0xD9]), "JPEG EOI");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

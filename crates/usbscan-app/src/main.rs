@@ -3164,11 +3164,58 @@ fn update_download_text(progress: update::DownloadProgress) -> String {
 /// 进程启动时刻，用于在启动日志里记录相对时间。
 static STARTUP_ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// 判断配置文件里保存的窗口位置是否还能用。
+///
+/// Windows 最小化窗口的窗口矩形是 `(-32000, -32000)`；如果关闭时把
+/// 它写进配置，下次启动就会把窗口放到屏幕外，用户只会看到“打不开”。
+fn window_position_usable(x: i32, y: i32) -> bool {
+    // Windows 最小化窗口的矩形是 (-32000,-32000)；其他平台也可能出现
+    // 类似的哨兵坐标。这里统一过滤，避免把窗口恢复到看不见的位置。
+    if x <= -30_000 && y <= -30_000 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        x.abs() < 100_000 && y.abs() < 100_000 && usbscan_win::window::position_is_on_screen(x, y)
+    }
+    #[cfg(not(windows))]
+    {
+        x.abs() < 100_000 && y.abs() < 100_000
+    }
+}
+
 /// 启动日志路径：`%LOCALAPPDATA%\usbscan\startup.log`（Windows）
 /// 或应用数据目录下的 `startup.log`。
+///
+/// 目标目录不可写时（例如 Windows“受控文件夹访问”拦截了“文档”目录），
+/// 退回到临时目录，保证排查“双击没反应”时仍有日志可看。
 fn startup_log_path() -> PathBuf {
-    paths::log_dir().join("startup.log")
+    STARTUP_LOG_PATH
+        .get_or_init(|| {
+            let preferred = paths::log_dir().join("startup.log");
+            if let Some(parent) = preferred.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            for candidate in [
+                preferred.clone(),
+                std::env::temp_dir().join("usbscan-startup.log"),
+            ] {
+                let writable = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&candidate)
+                    .is_ok();
+                if writable {
+                    return candidate;
+                }
+            }
+            preferred
+        })
+        .clone()
 }
+
+/// 实际选中的启动日志路径（首次写日志时确定）。
+static STARTUP_LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// 追加一条启动日志。
 ///
@@ -3428,8 +3475,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     ]))));
     let window_width = config.window_width.unwrap_or(1280).clamp(1100, 10000);
     let window_height = config.window_height.unwrap_or(800).clamp(680, 10000);
+    // 保存的位置必须落在某台显示器上。旧版本在窗口最小化时关闭会记下
+    // (-32000,-32000)，这样的配置会让窗口恢复到屏幕外，看起来就是
+    // “双击后没有窗口”。这里直接丢弃无效位置，让 Slint 重新摆放。
     let saved_position = match (config.window_x, config.window_y) {
-        (Some(x), Some(y)) if x.abs() < 100_000 && y.abs() < 100_000 => Some((x, y)),
+        (Some(x), Some(y)) if window_position_usable(x, y) => Some((x, y)),
+        (Some(x), Some(y)) => {
+            startup_log(&format!("run: 忽略屏幕外的窗口位置 ({x}, {y})"));
+            None
+        }
         _ => None,
     };
     ui.window().set_size(slint::LogicalSize::new(
@@ -3612,24 +3666,40 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let mut app = state_close.borrow_mut();
                 // 确保关闭前最后 40ms 内的开关/滑块改动也写入配置。
                 app.sync_settings_from_ui();
-                let scale = ui.window().scale_factor();
-                let size = ui.window().size();
-                app.config.window_width = Some((size.width as f32 / scale).round().max(1.0) as u32);
-                app.config.window_height =
-                    Some((size.height as f32 / scale).round().max(1.0) as u32);
-                let position = ui.window().position();
-                app.config.window_x = Some(position.x);
-                app.config.window_y = Some(position.y);
+                // 最小化时窗口矩形是 (-32000,-32000)，尺寸也只有标题栏大小。
+                // 把它写进配置会让下次启动的窗口落在屏幕外，表现为“双击后
+                // 没有窗口”，所以只在正常显示状态下记录窗口几何。
+                let hwnd = usbscan_win::window::main_window();
+                let minimized = !hwnd.is_null() && usbscan_win::window::is_minimized(hwnd);
+                if !minimized {
+                    // 直接读 Win32 矩形：最小化或窗口被外部移动时 Slint 缓存的
+                    // 几何不可靠；取不到时退回 Slint 的值。
+                    let scale = ui.window().scale_factor();
+                    let size = ui.window().size();
+                    let (width, height) =
+                        usbscan_win::window::client_size().unwrap_or((size.width, size.height));
+                    let position = usbscan_win::window::outer_position().or_else(|| {
+                        let position = ui.window().position();
+                        Some((position.x, position.y))
+                    });
+                    if let Some((x, y)) = position {
+                        if width > 0 && height > 0 && window_position_usable(x, y) {
+                            app.config.window_width =
+                                Some(((width as f32) / scale).round().max(1.0) as u32);
+                            app.config.window_height =
+                                Some(((height as f32) / scale).round().max(1.0) as u32);
+                            app.config.window_x = Some(x);
+                            app.config.window_y = Some(y);
+                        }
+                    }
+                }
                 app.config.save();
+                // 关闭窗口后退出事件循环：本程序没有托盘图标，隐藏窗口会让
+                // 进程留在后台，看上去就像“软件还在运行但没有窗口”。
+                slint::quit_event_loop().ok();
             }
             slint::CloseRequestResponse::HideWindow
         });
-    }
-    let hwnd = usbscan_win::window::main_window();
-    if !hwnd.is_null() {
-        #[cfg(windows)]
-        usbscan_win::theme::apply_window(hwnd, dark);
-        usbscan_win::window::set_window_icon();
     }
     let apply_geometry = |ui: &MainWindow| {
         let scale = ui.window().scale_factor();
@@ -3642,6 +3712,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         let _ = usbscan_win::window::set_client_geometry(x, y, width, height);
     };
     apply_geometry(&ui);
+    if usbscan_win::window::ensure_on_screen() {
+        startup_log("run: 窗口原在屏幕外，已移回主显示器中央");
+    }
     {
         let weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(200), move || {
@@ -3654,15 +3727,27 @@ fn run() -> Result<(), Box<dyn Error>> {
                     (current.x, current.y)
                 });
                 let _ = usbscan_win::window::set_client_geometry(x, y, width, height);
+                // 显示器分辨率/布局可能在启动过程中才就绪，再校正一次。
+                usbscan_win::window::ensure_on_screen();
                 usbscan_win::window::set_window_icon();
+                // `ui.show()` 返回时原生窗口可能还没创建，主题要等句柄可用再应用。
+                #[cfg(windows)]
+                {
+                    let hwnd = usbscan_win::window::main_window();
+                    if !hwnd.is_null() {
+                        usbscan_win::theme::apply_window(hwnd, dark);
+                    }
+                }
             }
         });
     }
     {
         let weak = ui.as_weak();
         let timer_state = std::rc::Rc::clone(&state);
-        let was_minimized = std::cell::Cell::new(usbscan_win::window::is_minimized(hwnd));
-        let was_visible = std::cell::Cell::new(usbscan_win::window::is_visible(hwnd));
+        // 窗口句柄在 `ui.show()` 之后才由 winit 创建，这里缓存并在拿到后固定。
+        let hwnd = std::cell::Cell::new(usbscan_win::window::main_window());
+        let was_minimized = std::cell::Cell::new(false);
+        let was_visible = std::cell::Cell::new(false);
         let last_tick = std::cell::Cell::new(std::time::Instant::now());
         let last_theme_check = std::cell::Cell::new(std::time::Instant::now());
         let timer = slint::Timer::default();
@@ -3675,9 +3760,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                 };
                 let now = std::time::Instant::now();
                 let long_gap = now.duration_since(last_tick.replace(now)) > Duration::from_secs(2);
-                if !hwnd.is_null() {
-                    let minimized = usbscan_win::window::is_minimized(hwnd);
-                    let visible = usbscan_win::window::is_visible(hwnd);
+                let mut handle = hwnd.get();
+                if handle.is_null() {
+                    handle = usbscan_win::window::main_window();
+                    hwnd.set(handle);
+                    was_minimized
+                        .set(!handle.is_null() && usbscan_win::window::is_minimized(handle));
+                    was_visible.set(!handle.is_null() && usbscan_win::window::is_visible(handle));
+                }
+                if !handle.is_null() {
+                    let minimized = usbscan_win::window::is_minimized(handle);
+                    let visible = usbscan_win::window::is_visible(handle);
                     let restored = (was_minimized.replace(minimized) && !minimized)
                         || (was_visible.replace(visible) && visible)
                         || (long_gap && visible && !minimized);
@@ -4142,10 +4235,18 @@ fn default_output_root() -> PathBuf {
 mod tests {
     use super::{
         crop_frame, crop_frame_quad, crop_hit_test, device_labels, imaging, naming, quad_hit_test,
-        run_capture_job, CaptureJob, CropDragMode, CropQuad, CropRect, CropView,
+        run_capture_job, window_position_usable, CaptureJob, CropDragMode, CropQuad, CropRect,
+        CropView,
     };
     use std::sync::Arc;
     use usbscan_capture as capture;
+
+    #[test]
+    fn off_screen_window_positions_are_rejected() {
+        // 最小化窗口的 GetWindowRect 会返回 (-32000,-32000)。
+        assert!(!window_position_usable(-32000, -32000));
+        assert!(!window_position_usable(0, i32::MAX));
+    }
 
     fn solid_frame(width: u32, height: u32) -> capture::Frame {
         capture::Frame {

@@ -72,7 +72,10 @@ Linux / macOS 的录像需要先安装 `ffmpeg`（`sudo apt install ffmpeg` 或 
 
 Windows 版按 x86-64 基线指令集编译并静态链接 CRT，不依赖 VC++ 运行库，可在兆芯开先 KX-6000/6900、海光等国产 x86 平台上直接启动。
 
-若个别显卡驱动的 OpenGL 实现异常导致界面无法显示，程序会自动改用 Slint 软件渲染重试一次；也可手动设置环境变量 `SLINT_BACKEND=software` 启动。启动失败时请查看 `%LOCALAPPDATA%\usbscan\startup.log`。
+若个别显卡驱动的 OpenGL 实现异常导致界面无法显示，程序会自动改用 Slint 软件渲染重试一次；也可手动设置环境变量 `SLINT_BACKEND=software` 启动。启动失败时请查看 `%LOCALAPPDATA%\usbscan\startup.log`（该目录不可写时退到 `%TEMP%\usbscan-startup.log`）。
+
+> 0.1.10 起会忽略屏幕外的历史窗口位置（例如最小化时关闭留下的 `-32000,-32000`），
+> 并在关闭窗口后退出进程，避免出现“软件在运行但看不到窗口”。
 
 Linux ARM64（飞腾 D2000 / 鲲鹏等）默认使用软件渲染器，避免国产显卡 OpenGL 驱动不完整导致无法启动；需要硬件加速时可显式设置 `SLINT_BACKEND=gl`。启动失败时请查看 `~/.local/share/usbscan/startup.log`。
 

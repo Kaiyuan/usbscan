@@ -15,12 +15,18 @@ pub use unix_impl::*;
 
 #[cfg(windows)]
 mod windows_impl {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONULL,
+        MONITOR_DEFAULTTOPRIMARY,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, LoadIconW, MessageBoxW, SendMessageW, SetWindowPos, ICON_BIG,
-        ICON_SMALL, MB_ICONERROR, MB_OK, SWP_NOACTIVATE, SWP_NOZORDER, WM_SETICON,
+        EnumWindows, GetClientRect, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, MessageBoxW, SendMessageW,
+        SetWindowPos, ICON_BIG, ICON_SMALL, MB_ICONERROR, MB_OK, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_NOZORDER, WM_SETICON,
     };
 
     struct Search {
@@ -127,6 +133,153 @@ mod windows_impl {
             return false;
         }
         unsafe { IsWindowVisible(hwnd) != 0 }
+    }
+
+    /// 判断给定的窗口位置是否落在某台显示器上。
+    ///
+    /// 用标题栏中部取点，避免窗口刚好压在屏幕边缘或显示器之间的空隙。
+    /// 最小化窗口的 `GetWindowRect` 会返回 `-32000,-32000`，用这个函数
+    /// 可以在恢复配置时把这类无效位置过滤掉。
+    pub fn position_is_on_screen(x: i32, y: i32) -> bool {
+        let point = POINT {
+            x: x.saturating_add(40),
+            y: y.saturating_add(16),
+        };
+        // SAFETY: MonitorFromPoint 只读取传入的点，返回 HMONITOR 或 NULL。
+        unsafe { !MonitorFromPoint(point, MONITOR_DEFAULTTONULL).is_null() }
+    }
+
+    /// 主窗口是否至少有一块可见区域落在屏幕上。
+    pub fn window_is_on_screen() -> bool {
+        let hwnd = main_window();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd 来自当前进程，RECT 已初始化。
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return false;
+        }
+        let (width, height) = visible_area(&rect);
+        width >= MIN_VISIBLE_WIDTH && height >= MIN_VISIBLE_HEIGHT
+    }
+
+    /// 主窗口几乎完全在屏幕外时，把它移回主显示器中央。
+    ///
+    /// 返回是否真的移动过。最小化状态不做处理，以免破坏窗口的还原位置。
+    pub fn ensure_on_screen() -> bool {
+        let hwnd = main_window();
+        if hwnd.is_null() || is_minimized(hwnd) {
+            return false;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd 有效，RECT 已初始化。
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return false;
+        }
+        let (visible_width, visible_height) = visible_area(&rect);
+        if visible_width >= MIN_VISIBLE_WIDTH && visible_height >= MIN_VISIBLE_HEIGHT {
+            return false;
+        }
+        let (x, y) = centered_position(&rect);
+        // SAFETY: 只移动窗口，不改变大小和 Z 序。
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        }
+    }
+
+    /// 至少需要露出的可见像素；低于这个值就认为窗口“看不见”。
+    const MIN_VISIBLE_WIDTH: i32 = 160;
+    const MIN_VISIBLE_HEIGHT: i32 = 80;
+
+    /// 窗口矩形与虚拟屏幕的交集尺寸。
+    fn visible_area(rect: &RECT) -> (i32, i32) {
+        let (x, y, width, height) = virtual_screen();
+        let left = rect.left.max(x);
+        let top = rect.top.max(y);
+        let right = rect.right.min(x.saturating_add(width));
+        let bottom = rect.bottom.min(y.saturating_add(height));
+        ((right - left).max(0), (bottom - top).max(0))
+    }
+
+    /// 所有显示器合起来的虚拟屏幕 `(x, y, width, height)`。
+    fn virtual_screen() -> (i32, i32, i32, i32) {
+        // SAFETY: GetSystemMetrics 只返回只读的屏幕度量。
+        unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
+    }
+
+    /// 窗口位于主显示器工作区中央时的左上角坐标。
+    fn centered_position(rect: &RECT) -> (i32, i32) {
+        let (work_x, work_y, work_width, work_height) = primary_work_area();
+        let width = (rect.right - rect.left).max(1);
+        let height = (rect.bottom - rect.top).max(1);
+        (
+            work_x + ((work_width - width) / 2).max(0),
+            work_y + ((work_height - height) / 2).max(0),
+        )
+    }
+
+    /// 主显示器的可用工作区 `(x, y, width, height)`；取不到时退回虚拟屏幕。
+    fn primary_work_area() -> (i32, i32, i32, i32) {
+        // SAFETY: 只查询主显示器信息。
+        let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = u32::try_from(std::mem::size_of::<MONITORINFO>()).unwrap_or(0);
+        // SAFETY: monitor 可能为 NULL；GetMonitorInfoW 会返回 0，此时走回退分支。
+        if !monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+            let work = info.rcWork;
+            return (
+                work.left,
+                work.top,
+                work.right - work.left,
+                work.bottom - work.top,
+            );
+        }
+        virtual_screen()
+    }
+
+    /// 返回主窗口当前外框左上角坐标（物理像素）。
+    pub fn outer_position() -> Option<(i32, i32)> {
+        let hwnd = main_window();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd 来自当前进程，RECT 已初始化。
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return None;
+        }
+        Some((rect.left, rect.top))
     }
 
     /// 返回主窗口当前客户端尺寸（物理像素）。
@@ -241,11 +394,39 @@ mod unix_impl {
         true
     }
 
+    /// 非 Windows 平台由 Slint 自行管理窗口位置，这里不做屏幕外判断。
+    pub fn position_is_on_screen(_x: i32, _y: i32) -> bool {
+        true
+    }
+
+    pub fn window_is_on_screen() -> bool {
+        true
+    }
+
+    pub fn outer_position() -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn ensure_on_screen() -> bool {
+        false
+    }
+
     pub fn client_size() -> Option<(u32, u32)> {
         None
     }
 
     pub fn set_client_geometry(_x: i32, _y: i32, _client_width: u32, _client_height: u32) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimized_window_sentinel_is_off_screen() {
+        // 最小化窗口的 GetWindowRect 返回 (-32000,-32000)，必须判为屏幕外。
+        assert!(!position_is_on_screen(-32000, -32000));
     }
 }

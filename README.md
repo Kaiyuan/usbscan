@@ -65,7 +65,7 @@ Slint 界面在 Windows、macOS 与 Linux（UOS / Deepin / Debian 系）上共�
 | 系统主题 | 注册表 `AppsUseLightTheme` | `gsettings`（GNOME / UOS） | `NSApp.effectiveAppearance` |
 | 在文件管理器中定位 | Explorer `/select` | `dde-file-manager` / `nautilus` / `dolphin` | Finder `open -R` |
 | 窗口位置与大小记忆 | Win32 客户区尺寸 | Slint 窗口尺寸 | Slint 窗口尺寸 |
-| 界面渲染 | OpenGL（FemtoVG），失败自动换软件渲染 | x86_64 用 OpenGL；ARM64（飞腾/鲲鹏）默认软件渲染 | OpenGL（FemtoVG），失败自动换软件渲染 |
+| 界面渲染 | OpenGL（FemtoVG），失败自动换软件渲染 | UOS / Deepin 与 ARM64 默认软件渲染，其他 x86_64 用 OpenGL | OpenGL（FemtoVG），失败自动换软件渲染 |
 | 界面字体 | Segoe UI Variable Text | 系统默认字体 | 系统默认字体 |
 
 Linux / macOS 的录像需要先安装 `ffmpeg`（`sudo apt install ffmpeg` 或 `brew install ffmpeg`）；未安装时点击录像会在状态栏给出安装提示。
@@ -77,7 +77,7 @@ Windows 版按 x86-64 基线指令集编译并静态链接 CRT，不依赖 VC++ 
 > 0.1.11 起会忽略屏幕外的历史窗口位置（例如最小化时关闭留下的 `-32000,-32000`），
 > 并在关闭窗口后退出进程，避免出现“软件在运行但看不到窗口”。
 
-Linux ARM64（飞腾 D2000 / 鲲鹏等）默认使用软件渲染器，避免国产显卡 OpenGL 驱动不完整导致无法启动；需要硬件加速时可显式设置 `SLINT_BACKEND=gl`。启动失败时请查看 `~/.local/share/usbscan/startup.log`。
+Linux ARM64（飞腾 D2000 / 鲲鹏等）和 UOS / Deepin 桌面默认使用软件渲染器：国产显卡与部分 x86 驱动对 `FemtoVG` 所需的 OpenGL/GLSL 支持不完整（例如只打印 `GLSL:276: warning` 后段错误），软件渲染器不依赖 GPU，可以稳定启动；需要硬件加速时可显式设置 `SLINT_BACKEND=gl`。若上次启动在创建 OpenGL 上下文时崩溃，程序也会在下次启动时自动降级为软件渲染。启动失败时请查看 `~/.local/share/usbscan/startup.log`。
 
 ## 文档
 

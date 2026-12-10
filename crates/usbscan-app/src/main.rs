@@ -3261,21 +3261,117 @@ fn install_startup_panic_hook() {
     }));
 }
 
-/// ARM64 Linux 默认使用软件渲染器。
+/// 默认渲染器选择。
 ///
-/// 飞腾 D2000 / 鲲鹏等国产 ARM64 桌面常配景嘉微 JM7201 等显卡，
-/// OpenGL 驱动只提供很旧的版本；Slint `FemtoVG` 创建上下文会失败，
-/// 表现为双击后没有任何窗口。软件渲染器不依赖 GPU，可稳定启动。
-/// 需要硬件加速时可显式设置 `SLINT_BACKEND=gl`（或 `femtovg`）。
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+/// **Linux ARM64**：飞腾 D2000 / 鲲鹏等国产 ARM64 桌面常配景嘉微 JM7201 等
+/// 显卡，OpenGL 驱动只提供很旧的版本；Slint `FemtoVG` 创建上下文会失败。
+///
+/// **UOS / Deepin**：部分 x86 显卡驱动在编译 Slint 的 GLSL 时只给出
+/// `GLSL:276: warning`，随后在驱动内部段错误（核心已转储）。ARM64 上
+/// 软件渲染已经验证可用，因此 UOS/Deepin 无论架构都默认使用软件渲染器。
+///
+/// 软件渲染器不依赖 GPU，可以稳定启动；需要硬件加速时可显式设置
+/// `SLINT_BACKEND=gl`（或 `femtovg`）。
+#[cfg(target_os = "linux")]
 fn configure_default_renderer() {
-    if std::env::var_os("SLINT_BACKEND").is_none() {
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        return;
+    }
+    if cfg!(target_arch = "aarch64") || uos_like_desktop() {
         std::env::set_var("SLINT_BACKEND", "software");
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[cfg(not(target_os = "linux"))]
 fn configure_default_renderer() {}
+
+/// 是否运行在 UOS / Deepin 桌面。
+#[cfg(target_os = "linux")]
+fn uos_like_desktop() -> bool {
+    // UOS / Deepin 都带有各自的版本文件。
+    if [
+        "/etc/uos-release",
+        "/etc/deepin-version",
+        "/etc/uniontech-release",
+    ]
+    .iter()
+    .any(|path| std::path::Path::new(path).exists())
+    {
+        return true;
+    }
+    // DDE（深度桌面环境）是 UOS / Deepin 的标志；部分定制系统的
+    // os-release 会被改写，用桌面环境名称兜底。
+    if std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|value| value.to_ascii_lowercase().contains("dde"))
+    {
+        return true;
+    }
+    // 标准 lsb-release（老版本 UOS）与 os-release。
+    ["/etc/os-release", "/etc/lsb-release"]
+        .iter()
+        .any(|path| std::fs::read_to_string(path).is_ok_and(|text| os_release_is_uos_like(&text)))
+}
+
+/// 解析 `/etc/os-release` / `/etc/lsb-release` 内容，判断是否为 UOS / Deepin。
+#[cfg(any(test, target_os = "linux"))]
+fn os_release_is_uos_like(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let value = value.trim().trim_matches('"');
+        match key.trim() {
+            "ID" | "ID_LIKE" | "DISTRIB_ID" => value.split_whitespace().any(|id| {
+                matches!(
+                    id.to_ascii_lowercase().as_str(),
+                    "uos" | "deepin" | "uniontech"
+                )
+            }),
+            "NAME" | "PRETTY_NAME" | "DISTRIB_DESCRIPTION" => {
+                let lower = value.to_ascii_lowercase();
+                lower.contains("uniontech") || lower.contains("deepin") || lower.contains("uos")
+            }
+            _ => false,
+        }
+    })
+}
+
+/// 当前是否使用 Slint 软件渲染器。
+fn using_software_renderer() -> bool {
+    std::env::var("SLINT_BACKEND").is_ok_and(|value| {
+        value.eq_ignore_ascii_case("software") || value.eq_ignore_ascii_case("sw")
+    })
+}
+
+/// 渲染器探测标记的路径。
+///
+/// 使用硬件渲染启动前写入标记，窗口稳定显示后删除。如果上一次启动在创建
+/// OpenGL 上下文时崩溃（包括段错误），标记会保留下来，下次启动自动改用
+/// 软件渲染器。临时目录不可写时静默放弃这层保护。
+fn renderer_probe_path() -> PathBuf {
+    std::env::temp_dir().join("usbscan-renderer.probe")
+}
+
+/// 在创建 Slint 后端之前决定是否降级到软件渲染器。
+///
+/// 返回是否因为上次启动崩溃而改用软件渲染器。
+fn arm_renderer_probe() -> bool {
+    if using_software_renderer() {
+        return false;
+    }
+    let path = renderer_probe_path();
+    if path.exists() {
+        std::env::set_var("SLINT_BACKEND", "software");
+        return true;
+    }
+    let _ = fs::write(&path, b"");
+    false
+}
+
+/// 窗口已经正常显示，说明硬件渲染没有崩溃，可以删除探测标记。
+fn clear_renderer_probe() {
+    let _ = fs::remove_file(renderer_probe_path());
+}
 
 /// 首次启动失败时，用 Slint 软件渲染器再试一次。
 ///
@@ -3311,9 +3407,14 @@ fn restart_with_software_renderer() -> bool {
 
 fn main() {
     configure_default_renderer();
+    // 上次硬件渲染在创建 OpenGL 上下文时崩溃过，就改用软件渲染。
+    let downgraded = arm_renderer_probe();
     reset_startup_log();
     install_startup_panic_hook();
     startup_log("启动");
+    if downgraded {
+        startup_log("上次使用硬件渲染启动失败，改用软件渲染器");
+    }
 
     if let Err(err) = run() {
         startup_log(&format!("启动失败：{err}"));
@@ -3335,6 +3436,8 @@ fn main() {
         );
         std::process::exit(1);
     }
+    // 正常退出时清理探测标记，避免下次误判。
+    clear_renderer_probe();
     startup_log("正常退出");
 }
 
@@ -3741,6 +3844,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         });
     }
+    // 窗口稳定显示两秒后删除渲染器探测标记：下次启动即使遇到
+    // 进程被强杀，也不会误判为 OpenGL 崩溃。
+    slint::Timer::single_shot(Duration::from_secs(2), clear_renderer_probe);
     {
         let weak = ui.as_weak();
         let timer_state = std::rc::Rc::clone(&state);
@@ -4234,12 +4340,29 @@ fn default_output_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        crop_frame, crop_frame_quad, crop_hit_test, device_labels, imaging, naming, quad_hit_test,
-        run_capture_job, window_position_usable, CaptureJob, CropDragMode, CropQuad, CropRect,
-        CropView,
+        crop_frame, crop_frame_quad, crop_hit_test, device_labels, imaging, naming,
+        os_release_is_uos_like, quad_hit_test, run_capture_job, window_position_usable, CaptureJob,
+        CropDragMode, CropQuad, CropRect, CropView,
     };
     use std::sync::Arc;
     use usbscan_capture as capture;
+
+    #[test]
+    fn detects_uos_like_os_release() {
+        assert!(os_release_is_uos_like(
+            "NAME=\"UnionTech OS Desktop 20 Pro\"\nID=uos\nVERSION_ID=\"20\"\n"
+        ));
+        assert!(os_release_is_uos_like("NAME=\"deepin\"\nID=deepin\n"));
+        assert!(os_release_is_uos_like("NAME=UnionTech OS\n"));
+        assert!(os_release_is_uos_like("ID=uos\n"));
+        assert!(os_release_is_uos_like(
+            "DISTRIB_ID=uos\nDISTRIB_DESCRIPTION=\"UnionTech OS Desktop 20 Pro\"\n"
+        ));
+        assert!(!os_release_is_uos_like(
+            "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n"
+        ));
+        assert!(!os_release_is_uos_like(""));
+    }
 
     #[test]
     fn off_screen_window_positions_are_rejected() {

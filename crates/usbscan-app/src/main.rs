@@ -3359,6 +3359,11 @@ fn arm_renderer_probe() -> bool {
     if using_software_renderer() {
         return false;
     }
+    // 用户显式指定了别的渲染器（例如 `SLINT_BACKEND=gl`），尊重其选择，
+    // 不再因为上次崩溃就覆盖掉。
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        return false;
+    }
     let path = renderer_probe_path();
     if path.exists() {
         std::env::set_var("SLINT_BACKEND", "software");

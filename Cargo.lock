@@ -5250,7 +5250,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usbscan-app"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "native-tls",
  "rfd",
@@ -5274,7 +5274,7 @@ dependencies = [
 
 [[package]]
 name = "usbscan-capture"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "image",
  "nokhwa",
@@ -5283,39 +5283,39 @@ dependencies = [
 
 [[package]]
 name = "usbscan-doc"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "usbscan-export"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "usbscan-imaging",
 ]
 
 [[package]]
 name = "usbscan-imaging"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "usbscan-naming"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "usbscan-ocr"
-version = "0.1.11"
+version = "0.1.12-beta"
 
 [[package]]
 name = "usbscan-pdf"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "usbscan-imaging",
  "windows 0.61.3",
@@ -5323,7 +5323,7 @@ dependencies = [
 
 [[package]]
 name = "usbscan-win"
-version = "0.1.11"
+version = "0.1.12-beta"
 dependencies = [
  "usbscan-capture",
  "usbscan-doc",

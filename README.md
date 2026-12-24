@@ -77,7 +77,7 @@ Windows 版按 x86-64 基线指令集编译并静态链接 CRT，不依赖 VC++ 
 > 0.1.11 起会忽略屏幕外的历史窗口位置（例如最小化时关闭留下的 `-32000,-32000`），
 > 并在关闭窗口后退出进程，避免出现“软件在运行但看不到窗口”。
 
-> 0.1.12-beta 起修复 macOS 插入 USB 摄像头后因 AVFoundation 帧率配置异常导致进程退出的问题，并修复 macOS 摄像头分辨率/帧率下拉列表缺失的问题。
+> 0.1.12-beta2 起修复 macOS 插入 USB 摄像头后因 AVFoundation 帧率配置异常导致进程退出的问题，并修复 macOS 摄像头分辨率/帧率下拉列表缺失的问题。
 
 Linux ARM64（飞腾 D2000 / 鲲鹏等）和 UOS / Deepin 桌面默认使用软件渲染器：国产显卡与部分 x86 驱动对 `FemtoVG` 所需的 OpenGL/GLSL 支持不完整（例如只打印 `GLSL:276: warning` 后段错误），软件渲染器不依赖 GPU，可以稳定启动；需要硬件加速时可显式设置 `SLINT_BACKEND=gl`。若上次启动在创建 OpenGL 上下文时崩溃，程序也会在下次启动时自动降级为软件渲染。启动失败时请查看 `~/.local/share/usbscan/startup.log`。
 
@@ -202,7 +202,7 @@ ldd /usr/bin/usbscan | grep "not found"
 
 ## 发布与多平台支持
 
-在 GitHub 创建并发布 Release（tag 与 `Cargo.toml` 的工作区版本一致，例如 `v0.1.12-beta`）后，`.github/workflows/release.yml` 会自动构建多平台、多架构产物并上传：
+在 GitHub 创建并发布 Release（tag 与 `Cargo.toml` 的工作区版本一致，例如 `v0.1.12-beta2`）后，`.github/workflows/release.yml` 会自动构建多平台、多架构产物并上传：
 
 | 平台 | 架构 | 发布产物格式 | 说明 |
 |---|---|---|---|

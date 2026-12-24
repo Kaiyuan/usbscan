@@ -20,7 +20,7 @@ nokhwa = { path = "vendor/nokhwa" }
 nokhwa-bindings-macos = { path = "vendor/nokhwa-bindings-macos" }
 
 [workspace.package]
-version = "0.1.12-beta"
+version = "0.1.12-beta2"
 edition = "2021"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

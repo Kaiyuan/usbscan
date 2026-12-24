@@ -11,10 +11,12 @@ members = [
     "crates/usbscan-pdf",
     "crates/usbscan-win",
 ]
-exclude = ["vendor/nokhwa-bindings-macos"]
+exclude = ["vendor/nokhwa", "vendor/nokhwa-bindings-macos"]
 
 [patch.crates-io]
-# Avoid Objective-C exceptions from AVFoundation KVC frame-duration setup on macOS.
+# Fix AVFoundation format enumeration (empty resolution/FPS lists) and avoid
+# Objective-C exceptions from KVC frame-duration setup on macOS.
+nokhwa = { path = "vendor/nokhwa" }
 nokhwa-bindings-macos = { path = "vendor/nokhwa-bindings-macos" }
 
 [workspace.package]

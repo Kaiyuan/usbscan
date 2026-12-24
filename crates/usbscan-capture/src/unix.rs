@@ -114,6 +114,11 @@ impl UnixCamera {
                 }
             })
             .collect();
+        if res_list.is_empty() {
+            // 部分后端在设备已打开但格式查询返回空时，至少保留当前分辨率，
+            // 避免界面只剩“自动”而没有可选项。
+            res_list.push((self.width, self.height));
+        }
         res_list.sort_by_key(|&(w, h)| std::cmp::Reverse(w * h));
         res_list
     }
